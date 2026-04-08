@@ -11,16 +11,22 @@ class Settings(BaseSettings):
     APP_VERSION: str = "0.1.0"
     DEBUG: bool = False
 
-    DATABASE_URL: str = "postgresql+asyncpg://user:password@localhost/cx_engine"
-    REDIS_URL: str = "redis://localhost:6379"
+    DATABASE_URL: str 
+    REDIS_URL: str 
 
     # Auth
-    SECRET_KEY: str = "change-me-in-production"
+    SECRET_KEY: str
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
 
-    CORS_ORIGINS: List[str] = ["http://localhost:3000"]
+    CORS_ORIGINS: List[str] = []
+
+     # Auth0
+    AUTH0_DOMAIN: str = ""
+    AUTH0_CLIENT_ID: str = ""
+    AUTH0_CLIENT_SECRET: str = ""
+    AUTH0_CALLBACK_URL: str = "http://localhost:8000/api/v1/auth/callback"
 
 
 settings = Settings()
