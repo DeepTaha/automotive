@@ -32,12 +32,12 @@ async def create_user(db: AsyncSession, data: UserCreate) -> User:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already taken")
 
     user = User(
-        email=data.email,
-        username=data.username,  # add this
-        hashed_password=hash_password(data.password),
-        full_name=data.full_name,
-        role=data.role,
-    )
+    email=data.email.lower(),
+    username=data.username,
+    hashed_password=hash_password(data.password),
+    full_name=data.full_name,
+    role=UserRole.AGENT,
+)
     db.add(user)
     await db.commit()
     await db.refresh(user)

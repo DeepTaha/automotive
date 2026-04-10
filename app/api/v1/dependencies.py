@@ -1,50 +1,79 @@
-from fastapi import Depends, HTTPException, status
+from fastapi import Depends, HTTPException, status, Security
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.ext.asyncio import AsyncSession
+from typing import List
 
 from app.db.session import get_db
 from app.core.security import decode_token
 from app.services.auth_service import get_user_by_email
-from app.models.user import User
+from app.models.user import User, UserRole
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 
 
 async def get_current_user(
-    token: str = Depends(oauth2_scheme),
+    token: str = Security(oauth2_scheme),
     db: AsyncSession = Depends(get_db),
 ) -> User:
-    payload = decode_token(token)
-    email: str = payload.get("sub")
+    """Retrieve the current authenticated user from the JWT."""
+    payload = decode_token(token, expected_type="access")
+    email: str | None = payload.get("sub")
+
     if not email:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
+            detail="Could not validate credentials",
+            headers={"WWW-Authenticate": "Bearer"},
         )
-    user = await get_user_by_email(db, email)
-    if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User is deactivated")
+
+    user = await get_user_by_email(db, email.lower())
+
+    if not user or not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Could not validate credentials",
+        )
+
     return user
 
 
-async def get_current_superuser(current_user: User = Depends(get_current_user)) -> User:
-    if not current_user.is_superuser:
+async def get_current_active_user(
+    current_user: User = Depends(get_current_user),
+) -> User:
+    """Ensure the user account is active."""
+    if not current_user.is_active:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Superuser access required",
+            detail="Inactive user",
         )
     return current_user
 
 
-async def require_role(*roles: str):
-    """Factory dependency — usage: Depends(require_role('admin', 'agent'))"""
-    async def _check(current_user: User = Depends(get_current_user)) -> User:
-        if current_user.role not in roles:
+async def get_current_superuser(
+    current_user: User = Depends(get_current_active_user),
+) -> User:
+    """Ensure the user has superuser privileges."""
+    if current_user.role != UserRole.ADMIN and not current_user.is_superuser:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Admin privileges required",
+        )
+    return current_user
+
+
+def require_roles(*allowed_roles: UserRole):
+    """
+    Dependency factory for role-based access control.
+    Usage: Depends(require_roles(UserRole.ADMIN, UserRole.AGENT))
+    """
+    async def role_checker(
+        current_user: User = Depends(get_current_active_user),
+    ) -> User:
+        if current_user.role not in allowed_roles:
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Role '{current_user.role}' is not authorized for this action",
+                detail="You do not have permission to perform this action",
             )
         return current_user
-    return _check
+
+    return role_checker
