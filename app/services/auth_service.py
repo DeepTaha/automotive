@@ -63,8 +63,7 @@ async def update_user(db: AsyncSession, user: User, data: UserUpdate) -> User:
         user.full_name = data.full_name
     if data.password is not None:
         user.hashed_password = hash_password(data.password)
-    if data.role is not None:
-        user.role = data.role
+        
     await db.commit()
     await db.refresh(user)
     return user

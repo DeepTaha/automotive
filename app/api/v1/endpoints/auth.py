@@ -72,24 +72,14 @@ oauth.register(
 # ---------------------------------------------------------------------
 def generate_tokens(email: str) -> Token:
     """Generate access and refresh tokens with standard claims."""
-    now = datetime.now(timezone.utc)
 
     access_payload = {
         "sub": email,
-        "type": "access",
-        "iss": settings.APP_NAME,
-        "aud": "ai-service-cx-engine",
-        "iat": now,
-        "jti": str(uuid4()),
+        # iss, aud, type, iat, jti, exp are all handled by _create_token
     }
 
     refresh_payload = {
         "sub": email,
-        "type": "refresh",
-        "iss": settings.APP_NAME,
-        "aud": "ai-service-cx-engine",
-        "iat": now,
-        "jti": str(uuid4()),
     }
 
     access_token = create_access_token(access_payload)
