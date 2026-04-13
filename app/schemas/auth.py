@@ -33,18 +33,7 @@ class UserCreate(UserBase):
             )
         return value
 
-class UserCreate(UserBase):
-    password: str = Field(..., min_length=8, max_length=128)
 
-    @field_validator("password")
-    @classmethod
-    def validate_password(cls, value: str) -> str:
-        if not PASSWORD_REGEX.match(value):
-            raise ValueError(
-                "Password must contain at least one uppercase letter, "
-                "one lowercase letter, one digit, and one special character."
-            )
-        return value
 
 class UserUpdate(BaseModel):
     full_name: Optional[str] = Field(default=None, max_length=255)

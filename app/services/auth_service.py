@@ -6,6 +6,8 @@ from app.models.user import User
 from app.schemas.auth import UserCreate, UserUpdate
 from app.core.security import hash_password, verify_password
 
+from app.models.user import User, UserRole  
+
 
 async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
     result = await db.execute(select(User).where(User.username == username))
