@@ -3,6 +3,7 @@ from datetime import datetime
 from typing import Optional
 import re
 from enum import Enum
+from pydantic import BaseModel
 
 
 class UserRole(str, Enum):
@@ -77,3 +78,7 @@ class RefreshRequest(BaseModel):
 
 class AdminUserCreate(UserCreate):
     role: UserRole = UserRole.AGENT
+
+
+class LogoutRequest(BaseModel):
+    refresh_token: str

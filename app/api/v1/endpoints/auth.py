@@ -1,24 +1,13 @@
 import logging
 import secrets
-from uuid import uuid4
-from datetime import datetime, timezone
 
-from slowapi.util import get_remote_address
-from fastapi import Request
-from app.core.rate_limiter import limiter
-
-
-from fastapi import (
-    APIRouter,
-    Depends,
-    HTTPException,
-    status,
-    Request,
-)
+from fastapi import APIRouter, Depends, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from sqlalchemy.ext.asyncio import AsyncSession
 from authlib.integrations.starlette_client import OAuth
+from starlette import status
 
+from app.core.rate_limiter import limiter
 from app.db.session import get_db
 from app.schemas.auth import (
     Token,
@@ -27,6 +16,7 @@ from app.schemas.auth import (
     UserUpdate,
     RefreshRequest,
     UserRoleUpdate,
+    LogoutRequest,
 )
 from app.services.auth_service import (
     authenticate_user,
@@ -39,6 +29,7 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
+    revoke_token,
 )
 from app.api.v1.dependencies import (
     get_current_user,
@@ -46,6 +37,13 @@ from app.api.v1.dependencies import (
 )
 from app.models.user import User, UserRole
 from app.core.config import settings
+from app.core.exceptions import (
+    AlreadyExistsException,
+    UnauthorizedException,
+    ForbiddenException,
+    NotFoundException,
+    BadRequestException,
+)
 
 # ---------------------------------------------------------------------
 # Logging Configuration
@@ -72,19 +70,15 @@ oauth.register(
 # ---------------------------------------------------------------------
 def generate_tokens(email: str) -> Token:
     """Generate access and refresh tokens with standard claims."""
-
     access_payload = {
         "sub": email,
         # iss, aud, type, iat, jti, exp are all handled by _create_token
     }
-
     refresh_payload = {
         "sub": email,
     }
-
     access_token = create_access_token(access_payload)
     refresh_token = create_refresh_token(refresh_payload)
-
     return Token(
         access_token=access_token,
         refresh_token=refresh_token,
@@ -98,7 +92,7 @@ def generate_tokens(email: str) -> Token:
     response_model=UserResponse,
     status_code=status.HTTP_201_CREATED,
 )
-@limiter.limit("3/minute") 
+@limiter.limit("3/minute")
 async def register(
     request: Request,
     data: UserCreate,
@@ -115,10 +109,7 @@ async def register(
         security_logger.warning(
             "Registration attempt with existing email | email=%s", email
         )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="User with this email already exists",
-        )
+        raise AlreadyExistsException("User with this email already exists")
 
     user = await create_user(db, data)
     logger.info(
@@ -133,8 +124,7 @@ async def register(
 # Login Endpoint
 # ---------------------------------------------------------------------
 @router.post("/login", response_model=Token)
-@limiter.limit("5/minute") 
-
+@limiter.limit("5/minute")
 async def login(
     request: Request,
     form: OAuth2PasswordRequestForm = Depends(),
@@ -146,18 +136,9 @@ async def login(
     identifier = form.username.lower()
     logger.info("Login attempt | identifier=%s", identifier)
 
-    try:
-        user = await authenticate_user(
-            db, email=identifier, password=form.password
-        )
-    except HTTPException:
-        security_logger.warning(
-            "Failed authentication | identifier=%s", identifier
-        )
-        raise
+    user = await authenticate_user(db, email=identifier, password=form.password)
 
     tokens = generate_tokens(user.email)
-
     logger.info(
         "Login successful | user_id=%s | email=%s | role=%s",
         user.id,
@@ -179,26 +160,19 @@ async def refresh_token(
     """
     Exchange a refresh token for a new access and refresh token pair.
     """
-    payload = decode_token(body.refresh_token, expected_type="refresh")
+    payload = await decode_token(body.refresh_token, expected_type="refresh")
     email = payload.get("sub")
 
     if not email:
         security_logger.warning("Invalid refresh token payload")
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid token payload",
-        )
+        raise UnauthorizedException("Invalid token payload")
 
     user = await get_user_by_email(db, email.lower())
     if not user or not user.is_active:
         security_logger.warning(
-            "Refresh attempt for inactive or non-existent user | email=%s",
-            email,
+            "Refresh attempt for inactive or non-existent user | email=%s", email
         )
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Could not validate credentials",
-        )
+        raise UnauthorizedException("Could not validate credentials")
 
     logger.info(
         "Token refreshed | user_id=%s | email=%s",
@@ -259,10 +233,7 @@ async def update_user_role(
     """
     user = await get_user_by_id(db, user_id)
     if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+        raise NotFoundException("User not found")
 
     old_role = user.role
     user.role = data.role
@@ -308,22 +279,13 @@ async def auth_callback(
         security_logger.error(
             "Auth0 authentication failed | error=%s", str(exc)
         )
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Authentication with identity provider failed",
-        )
+        raise BadRequestException("Authentication with identity provider failed")
 
     if not userinfo:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Could not fetch user info from Auth0",
-        )
+        raise BadRequestException("Could not fetch user info from Auth0")
 
     if not userinfo.get("email_verified", False):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Email not verified by identity provider",
-        )
+        raise BadRequestException("Email not verified by identity provider")
 
     email = userinfo["email"].lower()
     full_name = userinfo.get("name")
@@ -331,7 +293,6 @@ async def auth_callback(
     user = await get_user_by_email(db, email)
 
     if not user:
-        # Create a secure random password for OAuth users
         dummy_password = secrets.token_urlsafe(32)
         user = await create_user(
             db,
@@ -355,3 +316,34 @@ async def auth_callback(
         )
 
     return generate_tokens(user.email)
+
+# ---------------------------------------------------------------------
+# Logout Endpoint
+# ---------------------------------------------------------------------
+@router.post("/logout", status_code=status.HTTP_200_OK)
+@limiter.limit("5/minute")
+async def logout(
+    request: Request,
+    body: LogoutRequest,
+    current_user: User = Depends(get_current_user),
+):
+    """
+    Logout the current user by revoking their refresh token.
+    Always returns 200 — idempotent by design.
+    """
+    payload = await decode_token(body.refresh_token, expected_type="refresh")
+    jti = payload.get("jti")
+    exp = payload.get("exp")
+
+    if not jti or not exp:
+        raise UnauthorizedException("Invalid token payload")
+
+    await revoke_token(jti, exp)
+
+    security_logger.info(
+        "User logged out | user_id=%s | email=%s | jti=%s",
+        current_user.id,
+        current_user.email,
+        jti,
+    )
+    return {"message": "Successfully logged out"}

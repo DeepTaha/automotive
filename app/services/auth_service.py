@@ -8,72 +8,75 @@ from app.core.security import hash_password, verify_password
 
 from app.models.user import User, UserRole  
 
+from app.repository.user_repository import UserRepository
 
-async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
-    result = await db.execute(select(User).where(User.username == username))
-    return result.scalar_one_or_none()
+from app.core.exceptions import (
+    NotFoundException,
+    AlreadyExistsException,
+    UnauthorizedException,
+    ForbiddenException,
+)
+
 
 async def get_user_by_email(db: AsyncSession, email: str) -> User | None:
-    result = await db.execute(select(User).where(User.email == email))
-    return result.scalar_one_or_none()
+    return await UserRepository(db).get_by_email(email)
+
+
+async def get_user_by_username(db: AsyncSession, username: str) -> User | None:
+    return await UserRepository(db).get_by_username(username)
 
 
 async def get_user_by_id(db: AsyncSession, user_id: int) -> User | None:
-    result = await db.execute(select(User).where(User.id == user_id))
-    return result.scalar_one_or_none()
+    return await UserRepository(db).get_by_id(user_id)
 
 
 async def create_user(db: AsyncSession, data: UserCreate) -> User:
-    existing = await get_user_by_email(db, data.email)
-    if existing:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email already registered")
+    repo = UserRepository(db)
 
-    if data.username:
-        existing_username = await get_user_by_username(db, data.username)
-        if existing_username:
-            raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Username already taken")
+    if await repo.get_by_email(data.email.lower()):
+        raise AlreadyExistsException("Email already registered")
+
+    if data.username and await repo.get_by_username(data.username):
+        raise AlreadyExistsException("Username already taken")
 
     user = User(
-    email=data.email.lower(),
-    username=data.username,
-    hashed_password=hash_password(data.password),
-    full_name=data.full_name,
-    role=UserRole.AGENT,
-)
-    db.add(user)
-    await db.commit()
-    await db.refresh(user)
-    return user
+        email=data.email.lower(),
+        username=data.username,
+        hashed_password=hash_password(data.password),
+        full_name=data.full_name,
+        role=UserRole.AGENT,
+    )
+    return await repo.create(user)
 
 
 async def authenticate_user(db: AsyncSession, email: str, password: str) -> User:
-    # Try email first, then username
-    user = await get_user_by_email(db, email)
-    if not user:
-        user = await get_user_by_username(db, email)  # reuse the same field from OAuth2 form
+    repo = UserRepository(db)
+
+    user = await repo.get_by_email(email.lower()) or await repo.get_by_username(email)
+
     if not user or not verify_password(password, user.hashed_password):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Incorrect email/username or password")
+        raise UnauthorizedException("Incorrect email/username or password")
     if not user.is_active:
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="User account is deactivated")
+        raise ForbiddenException("User account is deactivated")
     return user
 
 
 async def update_user(db: AsyncSession, user: User, data: UserUpdate) -> User:
+    repo = UserRepository(db)
+
     if data.full_name is not None:
         user.full_name = data.full_name
     if data.password is not None:
         user.hashed_password = hash_password(data.password)
-        
-    await db.commit()
-    await db.refresh(user)
-    return user
+
+    return await repo.update(user)
 
 
 async def deactivate_user(db: AsyncSession, user_id: int) -> User:
-    user = await get_user_by_id(db, user_id)
+    repo = UserRepository(db)
+
+    user = await repo.get_by_id(user_id)
     if not user:
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
-    user.is_active = False
-    await db.commit()
-    await db.refresh(user)
-    return user
+        raise NotFoundException("User not found")
+
+    return await repo.deactivate(user)
