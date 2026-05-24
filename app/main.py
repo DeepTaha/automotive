@@ -11,20 +11,11 @@ from app.models import user
 from app.core.config import settings
 from app.core.exceptions import AppException
 
-# ✅ Import the rate limiter and its handler
+
 from app.core.rate_limiter import limiter, rate_limit_exceeded_handler
 
 
 app = FastAPI(title="Automotive Service API")
-
-
-app.state.limiter = limiter
-
-app.add_middleware(SlowAPIMiddleware)
-
-# Existing session middleware (used for OAuth)
-app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
-
 
 @app.on_event("startup")
 async def on_startup():
@@ -32,7 +23,13 @@ async def on_startup():
         await conn.run_sync(Base.metadata.create_all)
 
 
-# Existing custom exception handler
+app.state.limiter = limiter
+
+app.add_middleware(SlowAPIMiddleware)
+
+app.add_middleware(SessionMiddleware, secret_key=settings.SECRET_KEY)
+
+
 @app.exception_handler(AppException)
 async def app_exception_handler(request: Request, exc: AppException):
     return JSONResponse(
@@ -40,10 +37,6 @@ async def app_exception_handler(request: Request, exc: AppException):
         content={"detail": exc.detail}
     )
 
-
-# ✅ Register rate limit exception handler
 app.add_exception_handler(RateLimitExceeded, rate_limit_exceeded_handler)
 
-
-# Include API routers
 app.include_router(api_router, prefix="/api/v1")

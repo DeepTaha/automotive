@@ -14,13 +14,13 @@ else:
     storage_uri = "memory://"
 
 limiter = Limiter(
-    key_func=get_remote_address,
+    key_func=get_remote_address,  #IP Address of each user
     storage_uri=storage_uri,
     default_limits=["200/minute"]  # Global default limit
 )
 
 
-# Custom exception handler
+# Custom exception handler - exceeds the limit of request 
 async def rate_limit_exceeded_handler(request: Request, exc: RateLimitExceeded):
     return JSONResponse(
         status_code=429,
